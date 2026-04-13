@@ -12,10 +12,18 @@ import (
 
 // ExpressionPlaceholder is the string used to replace any
 // expressions when string concatenations are collapsed. E.g:
-//   "prefix" + someVar + "suffix"
+//
+//	"prefix" + someVar + "suffix"
+//
 // Would become:
-//   prefixEXPRsuffix
+//
+//	prefixEXPRsuffix
 var ExpressionPlaceholder = "EXPR"
+
+type collapsedStringResult struct {
+	value   string
+	stringy bool
+}
 
 // Node is a wrapper around a tree-sitter node. It serves as
 // an attachment point for convenience methods, and also to
@@ -169,29 +177,15 @@ func (n *Node) PrevNamedSibling() *Node {
 // at least somewhat easily parseable. It's common to build URLs out
 // of variables and function calls so we want to turn something like:
 //
-//  './upload.php?profile='+res.id+'&show='+$('.participate_modal_container').attr('data-val')
+//	'./upload.php?profile='+res.id+'&show='+$('.participate_modal_container').attr('data-val')
 //
 // Into something more like:
 //
-//  ./upload.php?profile=EXPR&show=EXPR
+//	./upload.php?profile=EXPR&show=EXPR
 //
 // The value of ExpressionPlaceholder is used as a placeholder, defaulting to 'EXPR'
 func (n *Node) CollapsedString() string {
-	if !n.IsValid() {
-		return ""
-	}
-	switch n.Type() {
-	case "binary_expression":
-		return fmt.Sprintf(
-			"%s%s",
-			n.ChildByFieldName("left").CollapsedString(),
-			n.ChildByFieldName("right").CollapsedString(),
-		)
-	case "string":
-		return n.RawString()
-	default:
-		return ExpressionPlaceholder
-	}
+	return n.collapsedString(1, make(map[*sitter.Node]bool)).value
 }
 
 // IsValid returns true if the *Node and the underlying
@@ -218,15 +212,14 @@ func (n *Node) DecodedString() string {
 // Go type, defaulting to a string containing the JavaScript
 // source for the Node. Return types are:
 //
-//   string => string
-//   number => int, float64
-//   object => map[string]any
-//   array  => []any
-//   false  => false
-//   true   => true
-//   null   => nil
-//   other  => string
-//
+//	string => string
+//	number => int, float64
+//	object => map[string]any
+//	array  => []any
+//	false  => false
+//	true   => true
+//	null   => nil
+//	other  => string
 func (n *Node) AsGoType() any {
 	if n == nil {
 		return nil
@@ -326,6 +319,22 @@ func (n *Node) Parent() *Node {
 		return nil
 	}
 	return NewNode(n.node.Parent(), n.source)
+}
+
+// StartByte returns the byte offset at which the node starts.
+func (n *Node) StartByte() uint32 {
+	if !n.IsValid() {
+		return 0
+	}
+	return n.node.StartByte()
+}
+
+// EndByte returns the byte offset immediately after the node ends.
+func (n *Node) EndByte() uint32 {
+	if !n.IsValid() {
+		return 0
+	}
+	return n.node.EndByte()
 }
 
 // IsNamed returns true if the underlying node is named
@@ -465,24 +474,243 @@ func (n *Node) QueryMulti(query string, fn func(QueryResult)) {
 }
 
 // IsStringy returns true if a Node is a string
-// or is an expression starting with a string
-// (e.g. a string concatenation expression).
+// or can be collapsed into a partially-known string.
 func (n *Node) IsStringy() bool {
-	if n.Type() == "string" {
-		return true
+	return n.collapsedString(1, make(map[*sitter.Node]bool)).stringy
+}
+
+func (n *Node) collapsedString(identifierHops int, seen map[*sitter.Node]bool) collapsedStringResult {
+	if !n.IsValid() {
+		return collapsedStringResult{}
 	}
 
-	c := n.Content()
-	if len(c) == 0 {
-		return false
+	if seen[n.node] {
+		return collapsedStringResult{value: ExpressionPlaceholder}
 	}
 
-	switch c[0:1] {
-	case `"`, "'", "`":
-		return true
+	seen[n.node] = true
+	defer delete(seen, n.node)
+
+	switch n.Type() {
+	case "string":
+		return collapsedStringResult{value: n.RawString(), stringy: true}
+	case "template_string":
+		return collapsedStringResult{value: n.collapsedTemplateString(), stringy: true}
+	case "template_substitution":
+		return collapsedStringResult{value: ExpressionPlaceholder, stringy: true}
+	case "string_fragment":
+		return collapsedStringResult{value: n.Content(), stringy: true}
+	case "parenthesized_expression":
+		return n.NamedChild(0).collapsedString(identifierHops, seen)
+	case "binary_expression":
+		if n.ChildCount() < 3 || n.Child(1).Content() != "+" {
+			return collapsedStringResult{value: ExpressionPlaceholder}
+		}
+
+		left := n.ChildByFieldName("left").collapsedString(identifierHops, seen)
+		right := n.ChildByFieldName("right").collapsedString(identifierHops, seen)
+
+		return collapsedStringResult{
+			value:   fmt.Sprintf("%s%s", left.value, right.value),
+			stringy: left.stringy || right.stringy,
+		}
+	case "new_expression":
+		return n.collapsedNewExpression(identifierHops, seen)
+	case "ternary_expression":
+		consequence := n.ChildByFieldName("consequence").collapsedString(identifierHops, seen)
+		if consequence.stringy {
+			return consequence
+		}
+		alternative := n.ChildByFieldName("alternative").collapsedString(identifierHops, seen)
+		if alternative.stringy {
+			return alternative
+		}
+		return collapsedStringResult{value: ExpressionPlaceholder}
+	case "identifier":
+		if identifierHops <= 0 {
+			return collapsedStringResult{value: ExpressionPlaceholder}
+		}
+
+		resolved := n.resolveLocalIdentifier()
+		if !resolved.IsValid() {
+			return collapsedStringResult{value: ExpressionPlaceholder}
+		}
+
+		return resolved.collapsedString(identifierHops-1, seen)
 	default:
-		return false
+		return collapsedStringResult{value: ExpressionPlaceholder}
 	}
+}
+
+func (n *Node) collapsedTemplateString() string {
+	if !n.IsValid() || n.Type() != "template_string" {
+		return ""
+	}
+
+	out := &strings.Builder{}
+	last := int(n.StartByte()) + 1
+	end := int(n.EndByte()) - 1
+
+	for i := 0; i < n.ChildCount(); i++ {
+		child := n.Child(i)
+		if !child.IsValid() {
+			continue
+		}
+
+		start := int(child.StartByte())
+		if start > last {
+			out.Write(n.source[last:start])
+		}
+
+		switch child.Type() {
+		case "template_substitution":
+			out.WriteString(ExpressionPlaceholder)
+		case "string_fragment":
+			out.WriteString(child.Content())
+		}
+
+		last = int(child.EndByte())
+	}
+
+	if last < end {
+		out.Write(n.source[last:end])
+	}
+
+	return out.String()
+}
+
+func (n *Node) resolveLocalIdentifier() *Node {
+	if !n.IsValid() || n.Type() != "identifier" {
+		return nil
+	}
+
+	return n.resolveLocalReference()
+}
+
+func (n *Node) resolveLocalReference() *Node {
+	if !n.IsValid() {
+		return nil
+	}
+
+	switch n.Type() {
+	case "identifier", "member_expression":
+	default:
+		return nil
+	}
+
+	scope := n.enclosingScope()
+	if !scope.IsValid() {
+		return nil
+	}
+
+	container := n.directChildWithin(scope)
+	if !container.IsValid() {
+		return nil
+	}
+
+	name := n.Content()
+	if value := scope.resolveReferenceInNode(container, name, n.StartByte()); value != nil {
+		return value
+	}
+
+	for sibling := container.PrevNamedSibling(); sibling.IsValid(); sibling = sibling.PrevNamedSibling() {
+		if value := scope.resolveReferenceInNode(sibling, name, ^uint32(0)); value != nil {
+			return value
+		}
+	}
+
+	return nil
+}
+
+func (n *Node) enclosingScope() *Node {
+	for current := n; current.IsValid(); current = current.Parent() {
+		switch current.Type() {
+		case "program", "statement_block":
+			return current
+		}
+	}
+
+	return nil
+}
+
+func (n *Node) directChildWithin(ancestor *Node) *Node {
+	if !n.IsValid() || !ancestor.IsValid() {
+		return nil
+	}
+
+	for current := n; current.IsValid(); current = current.Parent() {
+		parent := current.Parent()
+		if !parent.IsValid() {
+			return nil
+		}
+
+		if parent.node == ancestor.node {
+			return current
+		}
+	}
+
+	return nil
+}
+
+func (n *Node) resolveBindingInNode(container *Node, name string, beforeByte uint32) *Node {
+	return n.resolveReferenceInNode(container, name, beforeByte)
+}
+
+func (n *Node) resolveReferenceInNode(container *Node, name string, beforeByte uint32) *Node {
+	if !n.IsValid() || !container.IsValid() {
+		return nil
+	}
+
+	const query = `
+		[
+			(variable_declarator
+				name: (_) @name
+				value: (_) @value
+			) @binding
+
+			(assignment_expression
+				left: (_) @name
+				right: (_) @value
+			) @binding
+		]
+	`
+
+	var best *Node
+	var bestEnd uint32
+
+	container.QueryMulti(query, func(qr QueryResult) {
+		binding := qr.Get("binding")
+		nameNode := qr.Get("name")
+		valueNode := qr.Get("value")
+
+		if !binding.IsValid() || !nameNode.IsValid() || !valueNode.IsValid() {
+			return
+		}
+
+		if nameNode.Content() != name {
+			return
+		}
+
+		if binding.Type() == "assignment_expression" && binding.Child(1).Content() != "=" {
+			return
+		}
+
+		if binding.EndByte() > beforeByte {
+			return
+		}
+
+		scope := binding.enclosingScope()
+		if !scope.IsValid() || scope.node != n.node {
+			return
+		}
+
+		if best == nil || binding.EndByte() > bestEnd {
+			best = valueNode
+			bestEnd = binding.EndByte()
+		}
+	})
+
+	return best
 }
 
 // CaptureName returns the name given to a node in a

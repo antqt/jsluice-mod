@@ -22,7 +22,12 @@ func TestMaybeURL(t *testing.T) {
 		{"foo.lolno?id", false},
 		{"/foo/bar.html", true},
 		{"./foo/bar.html", true},
+		{"/api/{id}", true},
+		{"/api/${EXPR}", true},
+		{"./api/{id}", true},
+		{"/search?q=hello world", true},
 		{`~[A-Z](?=[/|([{\u003c\\\"'])`, false},
+		{"<div data-url=\"/api\"></div>", false},
 
 		// These might look like paths to humans, but we couldn't
 		// be confident enough about them programmatically

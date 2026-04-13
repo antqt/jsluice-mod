@@ -29,7 +29,7 @@ func MaybeURL(in string) bool {
 	// like regex strings, blocks of HTML etc. We will miss
 	// a handful of URLs this way, but that's probably
 	// better than spitting out a ton of false-positives
-	if strings.ContainsAny(in, " ()!<>'\"`{}^$,") {
+	if strings.ContainsAny(in, "()!<>'\"`^,") {
 		return false
 	}
 
@@ -37,6 +37,10 @@ func MaybeURL(in string) bool {
 	// seems that in the wild most strings that start
 	// with a slash are actually paths
 	if strings.HasPrefix(in, "/") {
+		return true
+	}
+
+	if (strings.HasPrefix(in, "./") || strings.HasPrefix(in, "../")) && len(in) > 2 {
 		return true
 	}
 

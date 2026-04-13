@@ -13,9 +13,10 @@ import (
 // the parse tree for a JavaScript file and provides mechanisms to
 // extract URLs, secrets etc
 type Analyzer struct {
-	urlMatchers        []URLMatcher
-	rootNode           *Node
-	userSecretMatchers []SecretMatcher
+	urlMatchers           []URLMatcher
+	rootNode              *Node
+	userSecretMatchers    []SecretMatcher
+	userPageParamMatchers []PageParamMatcher
 }
 
 // NewAnalyzer accepts a slice of bytes representing some JavaScript

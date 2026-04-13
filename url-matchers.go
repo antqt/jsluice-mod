@@ -99,7 +99,7 @@ func (a *Analyzer) GetURLs() []*URL {
 	}
 
 	// find the nodes we need in the the tree and run the enter function for every node
-	a.Query("[(assignment_expression) (call_expression) (string)] @matches", enter)
+	a.Query("[(assignment_expression) (call_expression) (string) (template_string) (new_expression)] @matches", enter)
 
 	return matches
 }
@@ -176,6 +176,12 @@ func AllURLMatchers() []URLMatcher {
 
 		// $.post, $.get, and $.ajax
 		matchJQuery(),
+
+		// wrapper calls that take a path argument plus query/body config
+		matchConfiguredRequests(),
+
+		// new URL(url, base)
+		matchModernURLBuilders(),
 
 		// location assignment
 		{"assignment_expression", func(n *Node) *URL {
@@ -268,12 +274,19 @@ func AllURLMatchers() []URLMatcher {
 			}
 
 			init := arguments.NamedChild(1).AsObject()
+			headers := init.GetObject("headers")
+			bodyParams := urlSearchParamsKeys(init.GetNode("body"))
+			contentType := headers.GetStringI("content-type", "")
+			if len(bodyParams) > 0 && contentType == "" {
+				contentType = "application/x-www-form-urlencoded; charset=UTF-8"
+			}
 
 			return &URL{
 				URL:         arguments.NamedChild(0).CollapsedString(),
 				Method:      init.GetString("method", "GET"),
-				Headers:     init.GetObject("headers").AsMap(),
-				ContentType: init.GetObject("headers").GetStringI("content-type", ""),
+				BodyParams:  bodyParams,
+				Headers:     headers.AsMap(),
+				ContentType: contentType,
 				Type:        "fetch",
 				Source:      n.Content(),
 			}
@@ -283,6 +296,9 @@ func AllURLMatchers() []URLMatcher {
 		// other function calls with a URL-like argument
 		{"call_expression", func(n *Node) *URL {
 			callName := n.ChildByFieldName("function").Content()
+			if isNestedConfiguredRequestHelperCall(n) {
+				return nil
+			}
 
 			arguments := n.ChildByFieldName("arguments")
 			if !arguments.NamedChild(0).IsStringy() {
@@ -306,7 +322,29 @@ func AllURLMatchers() []URLMatcher {
 		// de-duplication based on the path that means that a
 		// duplicate with more context would "win" if one exists
 		{"string", func(n *Node) *URL {
-			trimmed := n.RawString()
+			if shouldSkipStringLiteralMatch(n) {
+				return nil
+			}
+
+			trimmed := n.CollapsedString()
+
+			if !MaybeURL(trimmed) {
+				return nil
+			}
+
+			return &URL{
+				URL:    trimmed,
+				Type:   "stringLiteral",
+				Source: n.Content(),
+			}
+		}},
+
+		{"template_string", func(n *Node) *URL {
+			if shouldSkipStringLiteralMatch(n) {
+				return nil
+			}
+
+			trimmed := n.CollapsedString()
 
 			if !MaybeURL(trimmed) {
 				return nil

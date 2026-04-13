@@ -48,11 +48,12 @@ type options struct {
 }
 
 const (
-	modeURLs    = "urls"
-	modeSecrets = "secrets"
-	modeTree    = "tree"
-	modeQuery   = "query"
-	modeFormat  = "format"
+	modeURLs       = "urls"
+	modeSecrets    = "secrets"
+	modePageParams = "page-params"
+	modeTree       = "tree"
+	modeQuery      = "query"
+	modeFormat     = "format"
 )
 
 type stringSlice []string
@@ -75,44 +76,54 @@ type cmdFn func(options, string, []byte, chan string, chan error)
 func init() {
 	flag.Usage = func() {
 		lines := []string{
-			"jsluice - Extract URLs, paths, and secrets from JavaScript files",
+			"jsluice - Extract URLs, page params, secrets, and syntax data from JavaScript files",
 			"",
 			"Usage:",
-			"  jsluice <mode> [options] [file...]",
+			"  jsluice <mode> [options] [file ...]",
+			"",
+			"Input:",
+			"  Pass files as arguments, pipe filenames on stdin, or use --raw-input to read JavaScript source from stdin.",
 			"",
 			"Modes:",
-			"  urls      Extract URLs and paths",
-			"  secrets   Extract secrets and other interesting bits",
-			"  tree      Print syntax trees for input files",
-			"  query     Run tree-sitter a query against input files",
-			"  format    Format JavaScript source using jsbeautifier-go",
+			"  urls         Extract URLs and paths",
+			"  page-params  Extract page input parameters read from location/search params",
+			"  secrets      Extract secrets and other interesting values",
+			"  tree         Print syntax trees for input files",
+			"  query        Run a tree-sitter query against input files",
+			"  format       Format JavaScript source using jsbeautifier-go",
 			"",
 			"Global options:",
-			"  -c, --concurrency int        Number of files to process concurrently (default 1)",
-			"  -C, --cookie string          Cookies to use when making requests to the specified HTTP based arguments",
-			"  -H, --header string          Headers to use when making requests to the specified HTTP based arguments (can be specified multiple times)",
-			"  -P, --placeholder string     Set the expression placeholder to a custom string (default 'EXPR')",
-			"  -j, --raw-input              Read raw JavaScript source from stdin",
-			"  -w, --warc                   Treat the input files as WARC (Web ARChive) files",
-			"  -i, --no-check-certificate	Ignore validation of server certificates",
+			"  -c, --concurrency int         Number of files to process concurrently (default 1)",
+			"  -C, --cookie string           Cookies to use when fetching HTTP(S) inputs",
+			"  -H, --header string           Headers to use when fetching HTTP(S) inputs (repeatable)",
+			"  -P, --placeholder string      Set the expression placeholder to a custom string (default 'EXPR')",
+			"  -j, --raw-input               Read raw JavaScript source from stdin",
+			"  -w, --warc                    Treat input files as WARC (Web ARChive) files",
+			"  -i, --no-check-certificate    Ignore validation of server certificates",
+			"      --profile                 Save CPU profiling data to ./cpu.pprof",
+			"  -h, --help                    Show this help output",
 			"",
 			"URLs mode:",
-			"  -I, --ignore-strings         Ignore matches from string literals",
-			"  -S, --include-source         Include the source code where the URL was found",
-			"  -R, --resolve-paths <url>    Resolve relative paths using the absolute URL provided",
-			"  -u, --unique                 Only output each URL once per input file",
+			"  -I, --ignore-strings          Ignore matches from string literals",
+			"  -S, --include-source          Include the source code where the URL was found",
+			"  -R, --resolve-paths <url>     Resolve relative paths using the absolute URL provided",
+			"  -u, --unique                  Only output each URL once per input file",
 			"",
 			"Secrets mode:",
-			"  -p, --patterns <file>        JSON file containing user-defined secret patterns to look for",
+			"  -p, --patterns <file>         JSON file containing user-defined secret patterns to look for",
+			"",
+			"Page-params mode:",
+			"  No mode-specific flags.",
 			"",
 			"Query mode:",
-			"  -q, --query <query>          Tree sitter query to run; e.g. '(string) @matches'",
-			"  -r, --raw-output             Do not convert values to native types",
-			"  -f, --include-filename       Include the filename in the output",
-			"  -F, --format                 Format source code in the output",
+			"  -q, --query <query>           Tree-sitter query to run; e.g. '(string) @matches'",
+			"  -r, --raw-output              Do not convert values to native types",
+			"  -f, --include-filename        Include the filename in the output",
+			"  -F, --format                  Format source code in the output",
 			"",
 			"Examples:",
 			"  jsluice urls -C 'auth=true; user=admin;' -H 'Specific-Header-One: true' -H 'Specific-Header-Two: false' local_file.js https://remote.host/example.js",
+			"  jsluice page-params app.bundle.js",
 			"  jsluice query -q '(object) @m' one.js two.js",
 			"  find . -name '*.js' | jsluice secrets -c 5 --patterns=apikeys.json",
 		}
@@ -199,11 +210,12 @@ func main() {
 	// now the process workers
 	var modeFn cmdFn
 	modes := map[string]cmdFn{
-		modeURLs:    extractURLs,
-		modeSecrets: extractSecrets,
-		modeTree:    printTree,
-		modeQuery:   runQuery,
-		modeFormat:  format,
+		modeURLs:       extractURLs,
+		modeSecrets:    extractSecrets,
+		modePageParams: extractPageParams,
+		modeTree:       printTree,
+		modeQuery:      runQuery,
+		modeFormat:     format,
 	}
 
 	if _, exists := modes[mode]; !exists {

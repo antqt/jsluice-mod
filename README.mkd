@@ -101,7 +101,8 @@ analyzer := jsluice.NewAnalyzer([]byte(`
 
 analyzer.AddURLMatcher(
     // The first value in the jsluice.URLMatcher struct is the type of node to look for.
-    // It can be one of "string", "assignment_expression", or "call_expression"
+    // It can be one of "string", "template_string", "assignment_expression",
+    // "call_expression", or "new_expression"
     jsluice.URLMatcher{"string", func(n *jsluice.Node) *jsluice.URL {
         val := n.DecodedString()
         if !strings.HasPrefix(val, "mailto:") {
