@@ -1,4 +1,4 @@
-module github.com/BishopFox/jsluice
+module github.com/antqt/jsluice-mod
 
 go 1.18
 

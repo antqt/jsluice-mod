@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/BishopFox/jsluice"
+	"github.com/antqt/jsluice-mod"
 )
 
 func main() {

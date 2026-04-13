@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/BishopFox/jsluice"
+	"github.com/antqt/jsluice-mod"
 )
 
 func extractPageParams(opts options, filename string, source []byte, output chan string, errs chan error) {

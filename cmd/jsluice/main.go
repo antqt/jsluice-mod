@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/BishopFox/jsluice"
+	"github.com/antqt/jsluice-mod"
 	"github.com/pkg/profile"
 	"github.com/slyrz/warc"
 	flag "github.com/spf13/pflag"
