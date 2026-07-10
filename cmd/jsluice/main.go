@@ -36,6 +36,11 @@ type options struct {
 	ignoreStrings bool
 	resolvePaths  string
 	unique        bool
+	hostURL       string
+	endpointProbe *endpointProbe
+
+	// endpoints
+	endpointConcurrency int
 
 	// secrets
 	patternsFile string
@@ -49,6 +54,7 @@ type options struct {
 
 const (
 	modeURLs       = "urls"
+	modeEndpoints  = "endpoints"
 	modeSecrets    = "secrets"
 	modePageParams = "page-params"
 	modeTree       = "tree"
@@ -76,7 +82,7 @@ type cmdFn func(options, string, []byte, chan string, chan error)
 func init() {
 	flag.Usage = func() {
 		lines := []string{
-			"jsluice - Extract URLs, page params, secrets, and syntax data from JavaScript files",
+			"jsluice - Extract URLs, endpoints, page params, secrets, and syntax data from JavaScript files",
 			"",
 			"Usage:",
 			"  jsluice <mode> [options] [file ...]",
@@ -86,6 +92,7 @@ func init() {
 			"",
 			"Modes:",
 			"  urls         Extract URLs and paths",
+			"  endpoints    Resolve and verify extracted endpoint candidates",
 			"  page-params  Extract page input parameters read from location/search params",
 			"  secrets      Extract secrets and other interesting values",
 			"  tree         Print syntax trees for input files",
@@ -109,6 +116,10 @@ func init() {
 			"  -R, --resolve-paths <url>     Resolve relative paths using the absolute URL provided",
 			"  -u, --unique                  Only output each URL once per input file",
 			"",
+			"Endpoints mode:",
+			"      --host-url <url>              Origin serving the JavaScript; fallback base and 404 fingerprint source",
+			"      --endpoint-concurrency int   Number of endpoint candidates to probe concurrently (default 20)",
+			"",
 			"Secrets mode:",
 			"  -p, --patterns <file>         JSON file containing user-defined secret patterns to look for",
 			"",
@@ -123,6 +134,7 @@ func init() {
 			"",
 			"Examples:",
 			"  jsluice urls -C 'auth=true; user=admin;' -H 'Specific-Header-One: true' -H 'Specific-Header-Two: false' local_file.js https://remote.host/example.js",
+			"  jsluice endpoints --host-url https://example.com app.bundle.js",
 			"  jsluice page-params app.bundle.js",
 			"  jsluice query -q '(object) @m' one.js two.js",
 			"  find . -name '*.js' | jsluice secrets -c 5 --patterns=apikeys.json",
@@ -151,6 +163,8 @@ func main() {
 	flag.BoolVarP(&opts.ignoreStrings, "ignore-strings", "I", false, "Ignore matches from string literals")
 	flag.StringVarP(&opts.resolvePaths, "resolve-paths", "R", "", "Resolve relative paths using the absolute URL provided")
 	flag.BoolVarP(&opts.unique, "unique", "u", false, "")
+	flag.StringVar(&opts.hostURL, "host-url", "", "Origin serving the JavaScript; fallback base and 404 fingerprint source")
+	flag.IntVar(&opts.endpointConcurrency, "endpoint-concurrency", 20, "Number of endpoint candidates to probe concurrently")
 
 	// secrets options
 	flag.StringVarP(&opts.patternsFile, "patterns", "p", "", "JSON file containing user-defined secret patterns to look for")
@@ -185,6 +199,15 @@ func main() {
 	mode := args[0]
 	files := args[1:]
 
+	if mode == modeEndpoints {
+		probe, err := newEndpointProbe(opts)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "invalid --host-url: %s\n", err)
+			os.Exit(2)
+		}
+		opts.endpointProbe = probe
+	}
+
 	// spin up an output worker
 	output := make(chan string)
 	errs := make(chan error)
@@ -211,6 +234,7 @@ func main() {
 	var modeFn cmdFn
 	modes := map[string]cmdFn{
 		modeURLs:       extractURLs,
+		modeEndpoints:  extractEndpoints,
 		modeSecrets:    extractSecrets,
 		modePageParams: extractPageParams,
 		modeTree:       printTree,
@@ -317,18 +341,7 @@ func readFromFileOrURL(path string, cookie string, headers []string, ignoreCert 
 			return nil, err
 		}
 
-		// Add cookie to the request if specified
-		if cookie != "" {
-			req.Header.Set("Cookie", cookie)
-		}
-
-		// Add headers to the request if specified
-		for _, header := range headers {
-			parts := strings.SplitN(header, ":", 2)
-			if len(parts) == 2 {
-				req.Header.Set(strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]))
-			}
-		}
+		applyRequestOptions(req, cookie, headers)
 
 		resp, err := client.Do(req)
 		if err != nil {

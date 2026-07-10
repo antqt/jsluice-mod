@@ -42,6 +42,7 @@ of expressions like this are replaced with `EXPR` by default, but that can be ch
     * [Extracting URLs](#extracting-urls)
         * [Resolving Relative Paths](#resolving-relative-paths)
         * [Including Original Source](#including-original-source)
+    * [Finding Live Endpoints](#finding-live-endpoints)
     * [Extracting Secrets](#extracting-secrets)
         * [Custom Secret Matchers](#custom-secret-matchers)
     * [Printing Syntax Trees](#printing-syntax-trees)
@@ -79,8 +80,10 @@ You can also provide files one-per-line on `stdin`:
 find . -name '*.js' | jsluice <mode> [options]
 ```
 
-`jsluice` has five modes:
+`jsluice` has seven modes:
 * `urls` - for extracting URLs and paths
+* `endpoints` - for resolving and verifying endpoint candidates
+* `page-params` - for extracting page input parameters
 * `secrets` - for finding secrets and so on
 * `tree` - for printing syntax trees
 * `query` - for running tree-sitter queries
@@ -177,6 +180,44 @@ Using the `-S`/`--include-source` flag adds a `source` field to the results cont
   "filename": "testdata/relative-location.js"
 }
 ```
+
+### Finding Live Endpoints
+
+The `endpoints` mode extracts the same URL evidence as `urls`, resolves root-relative
+paths against host/base URLs found in the same JavaScript file, and sends `GET`
+requests to the resulting candidates. Absolute HTTP(S) or protocol-relative URLs
+with a file extension are checked directly. An extensionless absolute URL is used
+as a base, so `/users` combined with `https://api.example.com/v1` is checked as
+`https://api.example.com/v1/users`.
+
+`--host-url` is the origin that served the JavaScript file. It becomes the
+fallback base when the file has no absolute host evidence:
+
+```
+▶ jsluice endpoints app.bundle.js --host-url https://example.com | jq
+{
+  "url": "https://example.com/api/users",
+  "originalUrl": "/api/users",
+  "statusCode": 200,
+  "method": "GET",
+  "type": "fetch",
+  "filename": "app.bundle.js"
+}
+```
+
+Each candidate host/base is checked independently at `not-exist-path`. For example,
+paths resolved against `https://api.example.com/v2` are compared with the signature
+from `https://api.example.com/v2/not-exist-path`. The HTML or JSON structure and
+redirect chain of that response are used to reject soft-404 responses. Redirect
+status codes and normalized destination paths are part of the signature. Status 404
+and 410 responses are rejected; 401 and 403 responses are retained only when they
+differ from that base's not-found signature. Cookies, custom headers, and
+`--no-check-certificate` apply to all endpoint requests. Candidate hostnames
+that do not resolve through DNS are silently discarded, including when DNS fails
+again while the HTTP connection is being opened.
+Candidates containing unresolved expression markers (`EXPR` or a custom
+`--placeholder` value), `{template}` variables, malformed escapes, or invalid
+HTTP(S) hosts are discarded before requests are made.
 
 ### Extracting Secrets
 

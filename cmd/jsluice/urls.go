@@ -22,19 +22,7 @@ func extractURLs(opts options, filename string, source []byte, output chan strin
 
 	seen := make(map[string]any, 0)
 
-	analzyer := jsluice.NewAnalyzer(source)
-	for _, m := range analzyer.GetURLs() {
-		if opts.ignoreStrings && m.Type == "stringLiteral" {
-			continue
-		}
-
-		m.Filename = filename
-
-		// remove any souce if we don't want to display it
-		if !opts.includeSource {
-			m.Source = ""
-		}
-
+	for _, m := range analyzeURLs(opts, filename, source) {
 		if resolveURL != nil {
 			parsed, err := url.Parse(m.URL)
 			if err == nil {
@@ -54,4 +42,24 @@ func extractURLs(opts options, filename string, source []byte, output chan strin
 		}
 		output <- fmt.Sprintf("%s", j)
 	}
+}
+
+func analyzeURLs(opts options, filename string, source []byte) []*jsluice.URL {
+	matches := make([]*jsluice.URL, 0)
+	analyzer := jsluice.NewAnalyzer(source)
+	for _, m := range analyzer.GetURLs() {
+		if opts.ignoreStrings && m.Type == "stringLiteral" {
+			continue
+		}
+
+		m.Filename = filename
+
+		// remove any souce if we don't want to display it
+		if !opts.includeSource {
+			m.Source = ""
+		}
+
+		matches = append(matches, m)
+	}
+	return matches
 }
