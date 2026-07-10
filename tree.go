@@ -2,13 +2,55 @@ package jsluice
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/ditashi/jsbeautifier-go/jsbeautifier"
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/javascript"
 )
+
+// compiledQueryCache memoizes compiled tree-sitter queries by their
+// source string. Compiling a query with sitter.NewQuery is expensive
+// (it crosses into cgo and parses the query DSL), and jsluice runs the
+// same handful of query strings over and over — once per QueryMulti
+// call, which includes recursive identifier resolution. A *sitter.Query
+// is immutable once compiled and can be shared across many QueryCursors
+// (and goroutines), so caching it removes the dominant cost when
+// analyzing large files. Cached queries live for the process lifetime
+// and are intentionally never Close()d.
+var (
+	compiledQueryCache   = make(map[string]*sitter.Query)
+	compiledQueryCacheMu sync.RWMutex
+)
+
+// compileQuery returns a compiled tree-sitter query for the given query
+// string, reusing a previously compiled query when possible.
+func compileQuery(query string) (*sitter.Query, error) {
+	compiledQueryCacheMu.RLock()
+	q, ok := compiledQueryCache[query]
+	compiledQueryCacheMu.RUnlock()
+	if ok {
+		return q, nil
+	}
+
+	compiledQueryCacheMu.Lock()
+	defer compiledQueryCacheMu.Unlock()
+
+	// Another goroutine may have compiled it while we waited for the lock.
+	if q, ok := compiledQueryCache[query]; ok {
+		return q, nil
+	}
+
+	q, err := sitter.NewQuery([]byte(query), javascript.GetLanguage())
+	if err != nil {
+		return nil, err
+	}
+	compiledQueryCache[query] = q
+	return q, nil
+}
 
 // ExpressionPlaceholder is the string used to replace any
 // expressions when string concatenations are collapsed. E.g:
@@ -33,6 +75,13 @@ type Node struct {
 	node        *sitter.Node
 	source      []byte
 	captureName string
+
+	// cache holds per-tree memoized data (currently the scope
+	// binding index used by local identifier resolution). It is
+	// shared by every Node derived from the same parse tree via
+	// child(). It may be nil for Nodes created directly with
+	// NewNode, in which case resolution falls back to re-scanning.
+	cache *resolveCache
 }
 
 // NewNode creates a new Node for the provided tree-sitter
@@ -43,6 +92,19 @@ func NewNode(n *sitter.Node, source []byte) *Node {
 	return &Node{
 		node:   n,
 		source: source,
+		cache:  newResolveCache(),
+	}
+}
+
+// child creates a Node for a tree-sitter node that is derived from
+// the receiver (a child, sibling, parent, or query capture). It
+// propagates the source and the shared per-tree cache so that
+// memoization works across the whole traversal.
+func (n *Node) child(sn *sitter.Node) *Node {
+	return &Node{
+		node:   sn,
+		source: n.source,
+		cache:  n.cache,
 	}
 }
 
@@ -76,7 +138,7 @@ func (n *Node) ChildByFieldName(name string) *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.ChildByFieldName(name), n.source)
+	return n.child(n.node.ChildByFieldName(name))
 }
 
 // Child returns the child Node at the provided index
@@ -84,7 +146,7 @@ func (n *Node) Child(index int) *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.Child(index), n.source)
+	return n.child(n.node.Child(index))
 }
 
 // NamedChild returns the 'named' child Node at the provided
@@ -97,7 +159,7 @@ func (n *Node) NamedChild(index int) *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.NamedChild(index), n.source)
+	return n.child(n.node.NamedChild(index))
 }
 
 // ChildCount returns the number of children a node has
@@ -146,7 +208,7 @@ func (n *Node) NextSibling() *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.NextSibling(), n.source)
+	return n.child(n.node.NextSibling())
 }
 
 // NextNamedSibling returns the next named sibling in the tree
@@ -154,7 +216,7 @@ func (n *Node) NextNamedSibling() *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.NextNamedSibling(), n.source)
+	return n.child(n.node.NextNamedSibling())
 }
 
 // PrevSibling returns the previous sibling in the tree
@@ -162,7 +224,7 @@ func (n *Node) PrevSibling() *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.PrevSibling(), n.source)
+	return n.child(n.node.PrevSibling())
 }
 
 // PrevNamedSibling returns the previous named sibling in the tree
@@ -170,7 +232,7 @@ func (n *Node) PrevNamedSibling() *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.PrevNamedSibling(), n.source)
+	return n.child(n.node.PrevNamedSibling())
 }
 
 // CollapsedString takes a node representing a URL and attempts to make it
@@ -185,7 +247,15 @@ func (n *Node) PrevNamedSibling() *Node {
 //
 // The value of ExpressionPlaceholder is used as a placeholder, defaulting to 'EXPR'
 func (n *Node) CollapsedString() string {
-	return n.collapsedString(1, make(map[*sitter.Node]bool)).value
+	return n.collapse().value
+}
+
+// collapse computes the collapsed-string result once, returning both the
+// collapsed value and whether the node is "stringy". Callers that need
+// both should use this instead of calling CollapsedString and IsStringy
+// separately, which would compute (and resolve identifiers) twice.
+func (n *Node) collapse() collapsedStringResult {
+	return n.collapsedString(1, make(map[*sitter.Node]bool))
 }
 
 // IsValid returns true if the *Node and the underlying
@@ -318,7 +388,7 @@ func (n *Node) Parent() *Node {
 	if !n.IsValid() {
 		return nil
 	}
-	return NewNode(n.node.Parent(), n.source)
+	return n.child(n.node.Parent())
 }
 
 // StartByte returns the byte offset at which the node starts.
@@ -351,7 +421,7 @@ func (n *Node) ForEachChild(fn func(*Node)) {
 	it := sitter.NewIterator(n.node, sitter.DFSMode)
 
 	it.ForEach(func(sn *sitter.Node) error {
-		fn(NewNode(sn, n.source))
+		fn(n.child(sn))
 		return nil
 	})
 }
@@ -362,7 +432,7 @@ func (n *Node) ForEachNamedChild(fn func(*Node)) {
 	it := sitter.NewNamedIterator(n.node, sitter.DFSMode)
 
 	it.ForEach(func(sn *sitter.Node) error {
-		fn(NewNode(sn, n.source))
+		fn(n.child(sn))
 		return nil
 	})
 }
@@ -438,10 +508,7 @@ func (n *Node) QueryMulti(query string, fn func(QueryResult)) {
 	if !n.IsValid() {
 		return
 	}
-	q, err := sitter.NewQuery(
-		[]byte(query),
-		javascript.GetLanguage(),
-	)
+	q, err := compileQuery(query)
 	if err != nil {
 		return
 	}
@@ -462,7 +529,7 @@ func (n *Node) QueryMulti(query string, fn func(QueryResult)) {
 		qr := NewQueryResult()
 
 		for _, capture := range match.Captures {
-			node := NewNode(capture.Node, n.source)
+			node := n.child(capture.Node)
 			node.captureName = q.CaptureNameForId(capture.Index)
 			qr.Add(node)
 		}
@@ -476,7 +543,7 @@ func (n *Node) QueryMulti(query string, fn func(QueryResult)) {
 // IsStringy returns true if a Node is a string
 // or can be collapsed into a partially-known string.
 func (n *Node) IsStringy() bool {
-	return n.collapsedString(1, make(map[*sitter.Node]bool)).stringy
+	return n.collapse().stringy
 }
 
 func (n *Node) collapsedString(identifierHops int, seen map[*sitter.Node]bool) collapsedStringResult {
@@ -603,6 +670,36 @@ func (n *Node) resolveLocalReference() *Node {
 		return nil
 	}
 
+	// Fast path: use the per-tree scope binding index. This avoids
+	// re-scanning the whole scope (potentially the entire file in a
+	// minified bundle) for every identifier reference, which was the
+	// dominant cost when analyzing large files. The index resolves to
+	// the same binding the scan below would: the most recent binding
+	// of the name, declared directly in the scope, that ends at or
+	// before this reference.
+	if n.cache != nil {
+		bindings := n.cache.bindingsForScope(scope)[n.Content()]
+
+		before := n.StartByte()
+		var best *sitter.Node
+		for _, b := range bindings {
+			if b.endByte > before {
+				// bindings are sorted by endByte ascending, so
+				// everything from here on is after the reference.
+				break
+			}
+			best = b.value
+		}
+
+		if best == nil {
+			return nil
+		}
+		return n.child(best)
+	}
+
+	// Fallback for Nodes created without a cache (e.g. via NewNode
+	// directly): re-scan the scope. Behaviourally identical to the
+	// fast path above, just slower.
 	container := n.directChildWithin(scope)
 	if !container.IsValid() {
 		return nil
@@ -620,6 +717,94 @@ func (n *Node) resolveLocalReference() *Node {
 	}
 
 	return nil
+}
+
+// bindingQuery matches the local bindings (variable declarations and
+// plain assignments) considered by local identifier resolution.
+const bindingQuery = `
+	[
+		(variable_declarator
+			name: (_) @name
+			value: (_) @value
+		) @binding
+
+		(assignment_expression
+			left: (_) @name
+			right: (_) @value
+		) @binding
+	]
+`
+
+// scopeBinding records a single binding of a name declared directly
+// within a scope: the byte offset at which the binding ends and the
+// tree-sitter node holding its assigned value.
+type scopeBinding struct {
+	endByte uint32
+	value   *sitter.Node
+}
+
+// resolveCache memoizes, per parse tree, the bindings declared directly
+// within each scope so that identifier resolution does not have to
+// re-scan the scope for every reference. It is shared by every Node
+// derived from the same tree via child().
+type resolveCache struct {
+	mu     sync.Mutex
+	scopes map[*sitter.Node]map[string][]scopeBinding
+}
+
+func newResolveCache() *resolveCache {
+	return &resolveCache{
+		scopes: make(map[*sitter.Node]map[string][]scopeBinding),
+	}
+}
+
+// bindingsForScope returns the binding index for a scope keyed by name,
+// building and caching it on first use. Each name's bindings are sorted
+// by ending byte offset ascending. The returned map must not be mutated.
+func (c *resolveCache) bindingsForScope(scope *Node) map[string][]scopeBinding {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if idx, ok := c.scopes[scope.node]; ok {
+		return idx
+	}
+
+	idx := make(map[string][]scopeBinding)
+	scope.QueryMulti(bindingQuery, func(qr QueryResult) {
+		binding := qr.Get("binding")
+		nameNode := qr.Get("name")
+		valueNode := qr.Get("value")
+
+		if !binding.IsValid() || !nameNode.IsValid() || !valueNode.IsValid() {
+			return
+		}
+
+		if binding.Type() == "assignment_expression" && binding.Child(1).Content() != "=" {
+			return
+		}
+
+		// Only bindings declared directly within this scope count;
+		// bindings inside nested scopes resolve within their own scope.
+		if s := binding.enclosingScope(); !s.IsValid() || s.node != scope.node {
+			return
+		}
+
+		name := nameNode.Content()
+		idx[name] = append(idx[name], scopeBinding{
+			endByte: binding.EndByte(),
+			value:   valueNode.node,
+		})
+	})
+
+	for name := range idx {
+		bindings := idx[name]
+		sort.Slice(bindings, func(i, j int) bool {
+			return bindings[i].endByte < bindings[j].endByte
+		})
+	}
+
+	c.scopes[scope.node] = idx
+	return idx
 }
 
 func (n *Node) enclosingScope() *Node {

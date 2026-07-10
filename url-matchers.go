@@ -295,23 +295,25 @@ func AllURLMatchers() []URLMatcher {
 
 		// other function calls with a URL-like argument
 		{"call_expression", func(n *Node) *URL {
-			callName := n.ChildByFieldName("function").Content()
+			// Collapse the first argument once (it may resolve
+			// identifiers) and gate on the cheap URL heuristic before
+			// the expensive isNestedConfiguredRequestHelperCall ancestor
+			// walk. This matcher runs for every call expression, so
+			// skipping that walk for non-URL arguments matters. All of
+			// these are pure checks that must all pass to emit a URL, so
+			// reordering does not change the result.
+			collapsed := n.ChildByFieldName("arguments").NamedChild(0).collapse()
+			if !collapsed.stringy || !MaybeURL(collapsed.value) {
+				return nil
+			}
+
 			if isNestedConfiguredRequestHelperCall(n) {
 				return nil
 			}
 
-			arguments := n.ChildByFieldName("arguments")
-			if !arguments.NamedChild(0).IsStringy() {
-				return nil
-			}
-
-			if !MaybeURL(arguments.NamedChild(0).CollapsedString()) {
-				return nil
-			}
-
 			return &URL{
-				URL:    arguments.NamedChild(0).CollapsedString(),
-				Type:   callName,
+				URL:    collapsed.value,
+				Type:   n.ChildByFieldName("function").Content(),
 				Source: n.Content(),
 			}
 		}},
@@ -322,13 +324,19 @@ func AllURLMatchers() []URLMatcher {
 		// de-duplication based on the path that means that a
 		// duplicate with more context would "win" if one exists
 		{"string", func(n *Node) *URL {
-			if shouldSkipStringLiteralMatch(n) {
-				return nil
-			}
-
+			// Check the cheap URL heuristic before the expensive
+			// shouldSkipStringLiteralMatch, which scans enclosing
+			// scopes. Both are pure predicates and a match requires
+			// both to pass, so the order does not affect the result
+			// but lets us skip the costly scan for the majority of
+			// string literals that aren't URLs.
 			trimmed := n.CollapsedString()
 
 			if !MaybeURL(trimmed) {
+				return nil
+			}
+
+			if shouldSkipStringLiteralMatch(n) {
 				return nil
 			}
 
@@ -340,13 +348,13 @@ func AllURLMatchers() []URLMatcher {
 		}},
 
 		{"template_string", func(n *Node) *URL {
-			if shouldSkipStringLiteralMatch(n) {
-				return nil
-			}
-
 			trimmed := n.CollapsedString()
 
 			if !MaybeURL(trimmed) {
+				return nil
+			}
+
+			if shouldSkipStringLiteralMatch(n) {
 				return nil
 			}
 
