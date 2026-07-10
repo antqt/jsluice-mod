@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/antqt/jsluice-mod"
+	"github.com/antqt/jsluice-mod/pkg/jsluice"
 )
 
 func format(opts options, filename string, source []byte, output chan string, errs chan error) {

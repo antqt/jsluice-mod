@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/antqt/jsluice-mod"
+	"github.com/antqt/jsluice-mod/pkg/jsluice"
 )
 
 func extractSecrets(opts options, filename string, source []byte, output chan string, errs chan error) {

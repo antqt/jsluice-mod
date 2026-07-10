@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/url"
 
-	"github.com/antqt/jsluice-mod"
+	"github.com/antqt/jsluice-mod/pkg/jsluice"
 )
 
 func extractURLs(opts options, filename string, source []byte, output chan string, errs chan error) {

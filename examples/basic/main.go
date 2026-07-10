@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/antqt/jsluice-mod"
+	"github.com/antqt/jsluice-mod/pkg/jsluice"
 )
 
 func main() {

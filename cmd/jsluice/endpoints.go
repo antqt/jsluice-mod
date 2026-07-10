@@ -19,7 +19,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/antqt/jsluice-mod"
+	"github.com/antqt/jsluice-mod/pkg/jsluice"
 	"golang.org/x/net/html"
 )
 

@@ -1,6 +1,6 @@
 # jsluice
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/antqt/jsluice-mod.svg)](https://pkg.go.dev/github.com/antqt/jsluice-mod)
+[![Go Reference](https://pkg.go.dev/badge/github.com/antqt/jsluice-mod/pkg/jsluice.svg)](https://pkg.go.dev/github.com/antqt/jsluice-mod/pkg/jsluice)
 
 `jsluice` is a Go package and [command-line tool](/cmd/jsluice/) for extracting URLs, paths, secrets,
 and other interesting data from JavaScript source code.
@@ -8,7 +8,7 @@ and other interesting data from JavaScript source code.
 If you want to do those things right away: look at the [command-line tool](/cmd/jsluice/).
 
 If you want to integrate `jsluice`'s capabilities with your own project: look at the [examples](/examples/),
-and read the [package documentation](https://pkg.go.dev/github.com/antqt/jsluice-mod).
+and read the [package documentation](https://pkg.go.dev/github.com/antqt/jsluice-mod/pkg/jsluice).
 
 ## Install
 
@@ -21,7 +21,7 @@ To install the command-line tool, run:
 To add the package to your project, run:
 
 ```
-▶ go get github.com/antqt/jsluice-mod
+▶ go get github.com/antqt/jsluice-mod/pkg/jsluice
 ```
 
 ## Extracting URLs
