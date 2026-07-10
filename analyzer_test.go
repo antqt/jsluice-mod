@@ -328,3 +328,70 @@ func TestAnalyzerExtractsAliasedPageParams(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzerPageParamsUseFirstArgumentOnly(t *testing.T) {
+	a := NewAnalyzer([]byte(`
+		const p = new URLSearchParams(location.search);
+		const v = p.get("wanted", "ignored");
+	`))
+
+	params := a.GetPageParams()
+
+	if findPageParam(params, "URLSearchParams.get", "wanted") == nil {
+		t.Errorf("expected first argument 'wanted' to be reported in %#v", params)
+	}
+	if findPageParam(params, "URLSearchParams.get", "ignored") != nil {
+		t.Errorf("second argument 'ignored' must not be reported as a param in %#v", params)
+	}
+}
+
+func TestAnalyzerPageParamsAreDeduplicated(t *testing.T) {
+	a := NewAnalyzer([]byte(`
+		const p = new URLSearchParams(location.search);
+		p.get("token");
+		p.get("token");
+		p.get("token");
+	`))
+
+	params := a.GetPageParams()
+
+	count := 0
+	for _, p := range params {
+		if p.Source == "URLSearchParams.get" && p.Param == "token" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("expected 'token' exactly once after de-duplication, got %d in %#v", count, params)
+	}
+}
+
+func TestAnalyzerExtractsHelperPageParams(t *testing.T) {
+	a := NewAnalyzer([]byte(`
+		var a = getParameterByName("redirect");
+		var b = utils.getQueryParam("view");
+		var c = getUrlParameter("id");
+		var d = unrelatedFunction("notAParam");
+	`))
+
+	params := a.GetPageParams()
+
+	cases := []struct {
+		source string
+		param  string
+	}{
+		{"getParameterByName", "redirect"},
+		{"getQueryParam", "view"},
+		{"getUrlParameter", "id"},
+	}
+
+	for _, tc := range cases {
+		if findPageParam(params, tc.source, tc.param) == nil {
+			t.Errorf("expected helper param source=%q param=%q in %#v", tc.source, tc.param, params)
+		}
+	}
+
+	if findPageParam(params, "unrelatedFunction", "notAParam") != nil {
+		t.Errorf("call to an unrecognized function must not be reported in %#v", params)
+	}
+}
